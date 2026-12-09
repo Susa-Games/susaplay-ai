@@ -1,7 +1,7 @@
 {
   "name": "susaplay",
   "displayName": "SusaPlay",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Integrate the SusaPlay SDK, check Unity and HTML5 projects, and publish builds and Addressables to SusaPlay.",
   "author": { "name": "SusaPlay", "email": "support@susaplay.com", "url": "https://susaplay.com" },
   "homepage": "https://docs.susaplay.com/integration/ai-tools",
