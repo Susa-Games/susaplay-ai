@@ -5,8 +5,10 @@ description: Build a Unity WebGL game for SusaPlay and publish it — build sett
 
 # Publishing a WebGL build to SusaPlay
 
-SusaPlay runs **WebGL builds only**. A build is uploaded as a version, processed, and then either
-waits for SusaPlay's review or — for a game that is still private — is ready to test.
+This skill covers Unity WebGL builds. For an HTML5 game (plain JS or a web engine), the build
+rules are in the `susaplay-html5` skill; versions, review, retention and statuses below apply
+to both. A build is uploaded as a version, processed, and then either waits for SusaPlay's
+review or — for a game that is still private — is ready to test.
 
 ## With the SusaPlay MCP tools
 

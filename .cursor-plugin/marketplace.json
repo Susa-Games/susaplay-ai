@@ -6,7 +6,7 @@
     {
       "name": "susaplay",
       "source": "plugins/susaplay",
-      "description": "Integrate the SusaPlay SDK, check Unity projects, and publish to SusaPlay."
+      "description": "Integrate the SusaPlay SDK, check Unity and HTML5 projects, and publish to SusaPlay."
     }
   ]
 }

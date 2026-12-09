@@ -6,8 +6,9 @@ description: Integrate the SusaPlay Unity SDK (com.susaplay.sdk) into a WebGL ga
 # SusaPlay SDK
 
 The SusaPlay SDK is a Unity package written in C#, for **WebGL games only**. The game runs
-inside the SusaPlay page, and the SDK talks to the platform through that page. There is no
-JavaScript SDK, and nothing here applies to Android or iOS.
+inside the SusaPlay page, and the SDK talks to the platform through that page. Nothing here
+applies to Android or iOS. HTML5 games use the SusaPlay JS SDK instead: see the
+`susaplay-html5` skill.
 
 Current release: **1.11.0**. Unity 2021.3 or later.
 

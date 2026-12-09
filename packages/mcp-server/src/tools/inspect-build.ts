@@ -10,16 +10,20 @@ import { type BuildSource, openBuild } from "../unity/build-source.js";
 import { type CatalogBundle, CatalogFormatError, readCatalogBundles, servedFileName } from "../unity/catalog.js";
 import type { Finding } from "./check-project.js";
 import { ToolInputError, fail, ok } from "./result.js";
-import { gameIdSchema } from "./shared.js";
+import { type ApiGame, type Platform, gameIdSchema, gamePlatform } from "./shared.js";
 
 // The server's limits (build_storage.py).
 const MAX_ENTRIES = 1000;
+const MAX_HTML5_ENTRIES = 5000;
 const MAX_FILE_BYTES = 200 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 1500 * 1024 * 1024;
 export const MAX_ZIP_BYTES = 500 * 1024 * 1024;
 const ADDRESSABLES_BASE = "https://games.susaplay.com/addressables/";
 const REMOTE_HASH_KEY = "AddressablesMainContentCatalogRemoteHash";
 const MAX_LISTED = 10;
+/** The server's root-path check on an html5 index.html (build_storage.py `_ROOT_PATH_ATTRIBUTE`). */
+const ROOT_PATH_ATTRIBUTE = /(?<![\w-])(?:src|href)\s*=\s*["']?\/(?!\/)/i;
+const JS_SDK_PATH = "/sdk/v1/susaplay.js";
 
 const MB = (bytes: number) => `${Math.round(bytes / (1024 * 1024))} MB`;
 const listed = (names: string[]) =>
@@ -113,18 +117,50 @@ async function liveCandidate(
 
 export async function inspectBuild(
   build: BuildSource,
-  options: { gameId?: string; serverDataPath?: string; api: ApiClient; fetch?: typeof fetch },
+  options: { gameId?: string; serverDataPath?: string; platform?: Platform; api: ApiClient; fetch?: typeof fetch },
 ): Promise<BuildReport> {
   const findings: Finding[] = [];
   const add = (finding: Finding) => findings.push(finding);
   const uncompressedBytes = [...build.files.values()].reduce((sum, size) => sum + size, 0);
+  const html5 = options.platform === "html5";
+  if (html5 && options.serverDataPath) {
+    throw new ToolInputError("serverDataPath is for Unity Addressables; an HTML5 game has none.");
+  }
+  const hasLoader = build.originalNames.some((name) => name.endsWith(".loader.js"));
 
   // The server's rules, so a build that would be refused is caught before the upload.
-  if (!build.files.has("index.html") || !build.originalNames.some((name) => name.endsWith(".loader.js"))) {
+  if (html5) {
+    const index = await build.read("index.html");
+    if (!index) {
+      add({ id: "B001", severity: "error", message: "The build needs index.html at its root. Zip the build output folder (such as dist) itself, not a folder of builds." });
+    } else {
+      const html = index.toString("utf8");
+      if (ROOT_PATH_ATTRIBUTE.test(html)) {
+        add({
+          id: "B020",
+          severity: "error",
+          message: 'index.html loads files from the site root ("/..."), which would be a 404 on SusaPlay. Build with relative paths, for example base: \'./\' in vite.config.',
+          file: "index.html",
+        });
+      }
+      if (!html.includes(JS_SDK_PATH)) {
+        add({
+          id: "B021",
+          severity: "warning",
+          message: `index.html does not load the SusaPlay JS SDK (${JS_SDK_PATH}). Without it the game has no player, saves, ads or analytics.`,
+          file: "index.html",
+        });
+      }
+    }
+    if (hasLoader) {
+      add({ id: "B022", severity: "error", message: "This is a Unity WebGL build (it has a *.loader.js file), but the game is an HTML5 game. Upload it to a Unity game instead." });
+    }
+  } else if (!build.files.has("index.html") || !hasLoader) {
     add({ id: "B001", severity: "error", message: "The build needs index.html at its root and a *.loader.js file. Zip the WebGL build output folder itself, not a folder of builds." });
   }
-  if (build.entryCount > MAX_ENTRIES) {
-    add({ id: "B002", severity: "error", message: `The build has ${build.entryCount} entries; at most ${MAX_ENTRIES} are accepted.` });
+  const maxEntries = html5 ? MAX_HTML5_ENTRIES : MAX_ENTRIES;
+  if (build.entryCount > maxEntries) {
+    add({ id: "B002", severity: "error", message: `The build has ${build.entryCount} entries; at most ${maxEntries} are accepted.` });
   }
   const oversized = [...build.files].filter(([, size]) => size > MAX_FILE_BYTES).map(([name]) => name);
   if (oversized.length) add({ id: "B003", severity: "error", message: `Over the 200 MB per-file limit: ${listed(oversized)}.` });
@@ -145,7 +181,7 @@ export async function inspectBuild(
   }
 
   // Addressables: the remote catalog the player will request, and the bundles behind it.
-  const settingsBytes = await build.read("StreamingAssets/aa/settings.json");
+  const settingsBytes = html5 ? null : await build.read("StreamingAssets/aa/settings.json");
   let remoteCatalogUrl: string | null = null;
   let catalogChecked: BuildReport["catalogChecked"] = null;
   if (settingsBytes) {
@@ -234,15 +270,20 @@ export function registerInspectBuildTool(
   server.registerTool(
     "inspect_build",
     {
-      title: "Inspect a WebGL build before uploading it",
+      title: "Inspect a build before uploading it",
       description:
-        "Checks a Unity WebGL build — its folder or .zip — against SusaPlay's upload rules (index.html, loader, " +
-        "file counts and sizes) so a build that would be refused is caught before a long upload. For " +
-        "Addressables it checks that every bundle the catalog expects inside the build is there, comparing with " +
-        "serverDataPath (content about to be published) or, with gameId, the live content.",
+        "Checks a build — its folder or .zip — against SusaPlay's upload rules so a build that would be refused " +
+        "is caught before a long upload. Unity WebGL: index.html, loader, file counts and sizes; for Addressables, " +
+        "that every bundle the catalog expects inside the build is there, comparing with serverDataPath (content " +
+        "about to be published) or, with gameId, the live content. HTML5: index.html at the root, relative paths, " +
+        "the SusaPlay JS SDK script, file counts and sizes. With gameId the game's own engine decides which rules apply.",
       inputSchema: z.object({
-        buildPath: z.string().describe("The WebGL build output folder, or its .zip"),
-        gameId: gameIdSchema.optional().describe("Compare with this game's live Addressables content"),
+        buildPath: z.string().describe("The build output folder, or its .zip"),
+        gameId: gameIdSchema.optional().describe("The game the build is for: its engine picks the rules, and Unity builds are compared with its live Addressables content"),
+        platform: z
+          .enum(["webgl", "html5"])
+          .optional()
+          .describe("Without gameId: webgl (Unity, the default) or html5 (a plain HTML/JS game)"),
         serverDataPath: z.string().optional().describe("The Addressables build output to be published, such as ServerData/WebGL"),
       }),
       outputSchema: z.object({
@@ -257,17 +298,40 @@ export function registerInspectBuildTool(
       }),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
     },
-    async ({ buildPath, gameId, serverDataPath }) => {
+    async ({ buildPath, gameId, platform, serverDataPath }) => {
       const absolute = (path: string) => (isAbsolute(path) ? path : resolve(cwd(), path));
       let build: BuildSource | null = null;
       try {
+        let lane: Platform = platform ?? "webgl";
+        let laneUnknown = false;
+        if (gameId && !platform) {
+          laneUnknown = true;
+          if (api.hasKey) {
+            try {
+              const { game } = await api.get<{ game: ApiGame }>(`/catalog/game/${encodeURIComponent(gameId)}`);
+              lane = gamePlatform(game);
+              laneUnknown = false;
+            } catch (error) {
+              // Unreadable game: keep the Unity rules, as before engines existed.
+              if (!(error instanceof ApiError)) throw error;
+            }
+          }
+        }
         build = await openBuild(absolute(buildPath));
         const report = await inspectBuild(build, {
           gameId,
+          platform: lane,
           serverDataPath: serverDataPath ? absolute(serverDataPath) : undefined,
           api,
           fetch: fetchImpl,
         });
+        if (laneUnknown) {
+          report.findings.push({
+            id: "B023",
+            severity: "info",
+            message: "The game's engine could not be read, so the Unity WebGL rules were applied. For an HTML5 game, pass platform: html5.",
+          });
+        }
         const size = report.zippedBytes !== null ? `${MB(report.zippedBytes)} zipped` : `${MB(report.uncompressedBytes)} uncompressed`;
         const lines = [
           `${report.passed ? "Ready to upload" : "Not ready to upload"}: ${report.fileCount} files, ${size}.`,

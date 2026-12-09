@@ -57,6 +57,8 @@ interface FakeApi {
   /** `false` for an API from before the policy was returned with the game. */
   retention: boolean;
   uploadUrl?: string;
+  /** The game's engine, as the game document stores it. */
+  platforms?: string[];
 }
 
 let fake: FakeApi;
@@ -87,11 +89,14 @@ function client(): ApiClient {
     fake.calls.push(`${init.method} ${path}`);
     if (init.body) fake.bodies[path] = JSON.parse(String(init.body));
     const reply = (data: unknown, status = 200) => new Response(JSON.stringify({ success: true, data }), { status });
-    if (path === `/catalog/game/${GAME}`) {
+    // Any game ID: the inspection, not the API, decides whether a build may go to it.
+    const gameRoute = /^\/catalog\/game\/([^/]+)(\/versions)?$/.exec(path);
+    if (gameRoute && !gameRoute[2]) {
       const retention = { maxVersionsPerPlatform: 2, minAgeHours: 24, maxPendingPerGame: 3 };
-      return reply({ game: { gameId: GAME }, ...(fake.retention ? { retention } : {}) });
+      const game = { gameId: gameRoute[1], ...(fake.platforms ? { platforms: fake.platforms } : {}) };
+      return reply({ game, ...(fake.retention ? { retention } : {}) });
     }
-    if (path === `/catalog/game/${GAME}/versions`) {
+    if (gameRoute) {
       listed += 1;
       return reply({ versions: listed === 1 ? fake.versionsBefore : fake.versionsAfter });
     }
@@ -168,6 +173,29 @@ describe("publishBuild", () => {
     expect(result.status).toBe("pending_review");
     expect(fake.calls.filter((call) => call === "POST /catalog/get-upload-url")).toHaveLength(2);
     expect(uploads).toHaveLength(1);
+  });
+
+  it("uploads to the html5 lane of an HTML5 game and applies the HTML5 rules", async () => {
+    fake.platforms = ["html5"];
+    const unity = await publishBuild(
+      { gameId: GAME, versionId: "1.0.3", buildPath: BUILD },
+      { api: client(), sleep: async () => undefined },
+    ).catch((caught) => caught);
+    expect(unity).toBeInstanceOf(ToolInputError);
+    expect(unity.message).toContain("B022");
+    expect(fake.calls.some((call) => call.startsWith("POST"))).toBe(false);
+
+    const root = mkdtempSync(join(tmpdir(), "susaplay-h5-build-"));
+    writeFileSync(join(root, "index.html"), '<script src="https://susaplay-h5.web.app/sdk/v1/susaplay.js"></script>');
+    fake.versionsBefore = [];
+    const result = await publishBuild(
+      { gameId: GAME, versionId: "1.0.3", buildPath: root },
+      { api: client(), sleep: async () => undefined },
+    );
+    expect(result.status).toBe("pending_review");
+    expect(fake.bodies["/catalog/get-upload-url"]).toMatchObject({ platform: "html5" });
+    expect(fake.bodies["/catalog/process-build"]).toMatchObject({ platform: "html5" });
+    rmSync(root, { recursive: true, force: true });
   });
 
   it("stops on an inspection error before anything is sent", async () => {

@@ -153,3 +153,58 @@ describe("inspectBuild: Addressables content", () => {
     expect(deeper.ids).toContain("B010");
   });
 });
+
+describe("inspectBuild for an HTML5 game", () => {
+  const SDK = '<script src="https://susaplay-h5.web.app/sdk/v1/susaplay.js"></script>';
+  const html5 = async (files: Record<string, string | Uint8Array>, serverDataPath?: string) => {
+    const build = await openBuild(folder(files));
+    try {
+      return await inspectBuild(build, { platform: "html5", serverDataPath, api: offline });
+    } finally {
+      await build.close();
+    }
+  };
+  const ids = (report: { findings: Array<{ id: string }> }) => report.findings.map((finding) => finding.id);
+
+  it("passes a Vite build with relative paths and the SDK, without a loader", async () => {
+    const report = await html5({
+      "dist/index.html": `<html><head>${SDK}<script type="module" src="./assets/index-abc.js"></script></head></html>`,
+      "dist/assets/index-abc.js": "console.log(1)",
+    });
+    expect(report.passed).toBe(true);
+    expect(report.findings).toEqual([]);
+  });
+
+  it("refuses root paths the way the server does, but not other hosts", async () => {
+    const report = await html5({ "index.html": `${SDK}<link href="/assets/a.css"><script src="//cdn.test/x.js"></script>` });
+    expect(report.passed).toBe(false);
+    expect(ids(report)).toEqual(["B020"]);
+    expect((await html5({ "index.html": `${SDK}<script src="https://cdn.test/x.js"></script>` })).passed).toBe(true);
+  });
+
+  it("warns when index.html does not load the JS SDK", async () => {
+    const report = await html5({ "index.html": "<html></html>" });
+    expect(report.passed).toBe(true);
+    expect(report.findings).toMatchObject([{ id: "B021", severity: "warning" }]);
+  });
+
+  it("needs index.html at the root", async () => {
+    const report = await html5({ "a/index.html": SDK, "b/game.js": "x" });
+    expect(ids(report)).toContain("B001");
+  });
+
+  it("refuses a Unity build sent to an HTML5 game", async () => {
+    const report = await html5({ "index.html": SDK, "Build/game.loader.js": "loader" });
+    expect(ids(report)).toEqual(["B022"]);
+  });
+
+  it("allows up to 5,000 entries", async () => {
+    const files: Record<string, string> = { "index.html": SDK };
+    for (let index = 0; index < 1500; index += 1) files[`assets/${index}.txt`] = "x";
+    expect((await html5(files)).passed).toBe(true);
+  });
+
+  it("refuses serverDataPath", async () => {
+    await expect(html5({ "index.html": SDK }, "/tmp/ServerData")).rejects.toThrow("Addressables");
+  });
+});

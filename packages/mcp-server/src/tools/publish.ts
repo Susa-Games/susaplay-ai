@@ -15,7 +15,7 @@ import type { Finding } from "./check-project.js";
 import type { ApiVersion, RetentionPolicy } from "./games.js";
 import { MAX_ZIP_BYTES, inspectBuild } from "./inspect-build.js";
 import { ToolInputError, fail, ok } from "./result.js";
-import { type ApiGame, gameIdSchema } from "./shared.js";
+import { type ApiGame, gameIdSchema, gamePlatform } from "./shared.js";
 
 // The server's version format (catalog_api/common.py VERSION_PATTERN).
 const VERSION_PATTERN = /^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9]+)?$/;
@@ -103,13 +103,14 @@ async function upload(
   api: ApiClient,
   gameId: string,
   versionId: string,
+  platform: string,
   zipPath: string,
   progress: Progress,
   signal?: AbortSignal,
 ): Promise<void> {
   for (let attempt = 0; ; attempt += 1) {
     // Signed only now that the zip exists, so zipping does not use up the URL's 20 minutes.
-    const signed = await api.post<{ uploadUrl: string }>("/catalog/get-upload-url", { gameId, versionId, platform: "webgl" });
+    const signed = await api.post<{ uploadUrl: string }>("/catalog/get-upload-url", { gameId, versionId, platform });
     if (!isAllowedUploadUrl(signed.uploadUrl)) {
       throw new ApiError("SIGNED_URL_UNAVAILABLE", "the upload URL is not a Cloud Storage URL", 0);
     }
@@ -148,11 +149,18 @@ export async function publishBuild(
   const progress: Progress = deps.progress ?? (async () => undefined);
   const gamePath = `/catalog/game/${encodeURIComponent(gameId)}`;
 
+  // The game first: its engine decides which build rules apply and which lane the upload goes to.
+  const [{ game, retention }, { versions: before = [] }] = await Promise.all([
+    api.get<{ game: ApiGame; retention?: RetentionPolicy }>(gamePath),
+    api.get<{ versions: ApiVersion[] }>(`${gamePath}/versions`),
+  ]);
+  const platform = gamePlatform(game);
+
   // 1. The same checks as inspect_build; any error stops here, before anything is sent.
   const build = await openBuild(input.buildPath);
   let tempDir: string | null = null;
   try {
-    const report = await inspectBuild(build, { gameId, serverDataPath: input.serverDataPath, api, fetch: deps.fetch });
+    const report = await inspectBuild(build, { gameId, serverDataPath: input.serverDataPath, platform, api, fetch: deps.fetch });
     if (!report.passed) {
       const errors = report.findings.filter((finding) => finding.severity === "error");
       throw new ToolInputError(
@@ -162,10 +170,6 @@ export async function publishBuild(
     }
 
     // What the server would refuse anyway, found before minutes of zipping and uploading.
-    const [{ retention }, { versions: before = [] }] = await Promise.all([
-      api.get<{ game: ApiGame; retention?: RetentionPolicy }>(gamePath),
-      api.get<{ versions: ApiVersion[] }>(`${gamePath}/versions`),
-    ]);
     const existing = before.find((version) => version.versionId === versionId);
     if (existing && existing.status !== "failed") {
       const next = nextPatchVersion(before.map((version) => version.versionId));
@@ -194,11 +198,11 @@ export async function publishBuild(
 
     // 3–5. Sign, upload, and hand over for processing.
     try {
-      await upload(api, gameId, versionId, zipPath, progress, deps.signal);
+      await upload(api, gameId, versionId, platform, zipPath, progress, deps.signal);
       await api.post(`/catalog/process-build`, {
         gameId,
         versionId,
-        platform: "webgl",
+        platform,
         ...(input.notes ? { notes: input.notes } : {}),
       });
     } catch (error) {
@@ -290,9 +294,10 @@ export function registerPublishTools(
   server.registerTool(
     "publish_build",
     {
-      title: "Publish a WebGL build",
+      title: "Publish a build",
       description:
-        "Uploads a Unity WebGL build — its folder or .zip — to SusaPlay as a new version. It runs " +
+        "Uploads a build — a Unity WebGL build or, for an HTML5 game, the HTML/JS build output; its folder or " +
+        ".zip — to SusaPlay as a new version. The game's engine decides which. It runs " +
         "inspect_build first and stops on any error, zips a folder, uploads it with progress, and waits up to 15 " +
         "minutes for SusaPlay to process it. A public game's build goes to SusaPlay's review; a private game's " +
         "build ends ready, for testing only. Players see neither until it is approved. Retention permanently " +
@@ -301,7 +306,7 @@ export function registerPublishTools(
       inputSchema: z.object({
         gameId: gameIdSchema,
         versionId: versionIdSchema,
-        buildPath: z.string().describe("The WebGL build output folder, or its .zip"),
+        buildPath: z.string().describe("The build output folder, or its .zip"),
         notes: z.string().max(1000).optional().describe("What changed, for the reviewer"),
         serverDataPath: z
           .string()

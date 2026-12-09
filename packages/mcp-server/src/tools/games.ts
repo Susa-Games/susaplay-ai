@@ -11,6 +11,7 @@ import {
   gameSummarySchema,
   num,
   str,
+  gamePlatform,
   summarizeGame,
 } from "./shared.js";
 
@@ -50,7 +51,7 @@ const versionSchema = z.object({
 const KEPT_STATUSES = new Set(["live", "pending_review", "processing", "extracting"]);
 
 /**
- * Which WebGL builds the next successful upload deletes, as the server's
+ * Which builds of the game's lane the next successful upload deletes, as the server's
  * retention decides (build_retention.py): failed builds always; then, counting
  * the new build, everything past the newest `maxVersionsPerPlatform` that is not
  * live, in review, processing, or inside the grace period.
@@ -60,9 +61,10 @@ export function retentionForecast(
   policy: RetentionPolicy,
   liveVersionId: string | null,
   now: number = Date.now(),
+  platform: string = "webgl",
 ): { deletedByNextUpload: string[]; protectedByGracePeriod: Array<{ versionId: string; deletableFrom: string }> } {
   const webgl = versions
-    .filter((version) => (version.platform ?? "webgl") === "webgl")
+    .filter((version) => (version.platform ?? "webgl") === platform)
     .sort((a, b) => Date.parse(b.uploadedAt ?? "") - Date.parse(a.uploadedAt ?? "") || 0);
   const deleted = webgl.filter((version) => version.status === "failed").map((version) => version.versionId);
   const grace: Array<{ versionId: string; deletableFrom: string }> = [];
@@ -140,7 +142,8 @@ export function registerGameTools(server: McpServer, api: ApiClient): void {
           api.get<{ versions: ApiVersion[] }>(`/catalog/game/${id}/versions`),
         ]);
         const game = summarizeGame(gameData.game);
-        const apiVersions = (versionData.versions ?? []).filter((version) => (version.platform ?? "webgl") === "webgl");
+        const lane = gamePlatform(gameData.game);
+        const apiVersions = (versionData.versions ?? []).filter((version) => (version.platform ?? "webgl") === lane);
         const versions = apiVersions.map((version) => ({
           versionId: version.versionId,
           status: str(version.status),
@@ -156,7 +159,7 @@ export function registerGameTools(server: McpServer, api: ApiClient): void {
         }));
         // An API from before the policy was returned with the game has none to forecast with.
         const policy = gameData.retention ?? null;
-        const forecast = policy ? retentionForecast(apiVersions, policy, game.liveVersionId) : null;
+        const forecast = policy ? retentionForecast(apiVersions, policy, game.liveVersionId, Date.now(), lane) : null;
 
         const lines = [describeGame(game)];
         for (const version of versions) {
