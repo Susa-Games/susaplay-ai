@@ -1,8 +1,11 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { ApiClient } from "../src/api/client.js";
-import { checkProject } from "../src/tools/check-project.js";
-import { removeTempDirs } from "./support/temp.js";
+import { checkJsProject, checkProject, jsProjectRoot } from "../src/tools/check-project.js";
+import { removeTempDirs, tempDir } from "./support/temp.js";
 import { makeProject } from "./support/unity-project.js";
 
 afterAll(removeTempDirs);
@@ -62,5 +65,40 @@ describe("checkProject", () => {
 
   it("says so instead of guessing when the project is not text-serialized", async () => {
     expect(await ids(makeProject({ binarySerialization: true }))).toContain("SP020");
+  });
+});
+
+describe("checkJsProject", () => {
+  const project = (files: Record<string, string>) => {
+    const root = tempDir("susaplay-js-project-");
+    for (const [name, content] of Object.entries(files)) writeFileSync(join(root, name), content);
+    return root;
+  };
+  const SDK = '<script src="https://susaplay-h5.web.app/sdk/v1/susaplay.js"></script>';
+
+  it("passes a Vite project with the SDK and a relative base", async () => {
+    const root = project({ "package.json": "{}", "index.html": SDK, "vite.config.ts": "export default { base: './' }" });
+    expect(await jsProjectRoot(root, "/")).toBe(root);
+    expect((await checkJsProject(root)).findings).toEqual([]);
+  });
+
+  it("reports a missing SDK script and a Vite config without a relative base", async () => {
+    const root = project({ "package.json": "{}", "index.html": "<html></html>", "vite.config.js": "export default {}" });
+    expect((await checkJsProject(root)).findings.map((finding) => finding.id)).toEqual(["JS001", "JS002"]);
+  });
+
+  it("leaves a folder with only package.json, and a Unity WebGL build, to the Unity checks", async () => {
+    expect(await jsProjectRoot(project({ "package.json": "{}" }), "/")).toBeNull();
+    const build = project({ "index.html": "<html></html>" });
+    mkdirSync(join(build, "Build"));
+    writeFileSync(join(build, "Build", "game.loader.js"), "loader");
+    expect(await jsProjectRoot(build, "/")).toBeNull();
+  });
+
+  it("leaves Unity projects to the Unity checks", async () => {
+    const root = project({ "package.json": "{}" });
+    mkdirSync(join(root, "Assets"));
+    mkdirSync(join(root, "ProjectSettings"));
+    expect(await jsProjectRoot(root, "/")).toBeNull();
   });
 });

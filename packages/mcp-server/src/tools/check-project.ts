@@ -1,5 +1,5 @@
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readFile, readdir, stat } from "node:fs/promises";
+import { isAbsolute, join, resolve } from "node:path";
 
 import type { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod";
@@ -222,18 +222,70 @@ export async function checkProject(root: string, api: ApiClient): Promise<Projec
   };
 }
 
+const exists = (path: string) => stat(path).then(() => true, () => false);
+const readText = (path: string) => readFile(path, "utf8").catch(() => null);
+const VITE_CONFIGS = ["vite.config.ts", "vite.config.js", "vite.config.mts", "vite.config.mjs"];
+
+/**
+ * A plain HTML/JS game: no Unity folders, but an index.html or a Vite config. A folder with only a
+ * package.json (a repo holding a Unity project further down) and a Unity WebGL build output stay
+ * with the Unity checks. Returns the folder, or null.
+ */
+export async function jsProjectRoot(projectPath: string | undefined, cwd: string): Promise<string | null> {
+  const root = projectPath ? (isAbsolute(projectPath) ? projectPath : resolve(cwd, projectPath)) : cwd;
+  if ((await exists(join(root, "Assets"))) && (await exists(join(root, "ProjectSettings")))) return null;
+  const unityBuild = await readdir(join(root, "Build")).then((names) => names.some((name) => name.endsWith(".loader.js")), () => false);
+  if (unityBuild) return null;
+  for (const name of ["index.html", ...VITE_CONFIGS]) {
+    if (await exists(join(root, name))) return root;
+  }
+  return null;
+}
+
+/** An HTML5 game's setup: the JS SDK in index.html, and relative paths from Vite. */
+export async function checkJsProject(root: string): Promise<ProjectReport> {
+  const findings: Finding[] = [];
+  const html = await readText(join(root, "index.html"));
+  if (html === null) {
+    findings.push({ id: "JS001", severity: "info", message: "No index.html at the project root, so the SusaPlay JS SDK script was not checked." });
+  } else if (!html.includes("/sdk/v1/susaplay.js")) {
+    findings.push({
+      id: "JS001",
+      severity: "error",
+      message: 'index.html does not load the SusaPlay JS SDK. Add <script src="https://susaplay-h5.web.app/sdk/v1/susaplay.js"></script> before the game\'s own script.',
+      file: "index.html",
+    });
+  }
+  for (const name of VITE_CONFIGS) {
+    const config = await readText(join(root, name));
+    if (config === null) continue;
+    if (!/\bbase\s*:\s*["'`](?:\.\/)?["'`]/.test(config)) {
+      findings.push({
+        id: "JS002",
+        severity: "error",
+        message: `${name} does not set base: './'. Vite then writes "/assets/..." paths, which SusaPlay refuses because the build is not served from the site root.`,
+        file: name,
+      });
+    }
+    break;
+  }
+  return { projectPath: root, sdkVersion: null, gameKey: null, game: null, addressablesVersion: null, findings };
+}
+
 export function registerCheckProjectTool(server: McpServer, api: ApiClient, cwd: () => string = () => process.cwd()): void {
   server.registerTool(
     "check_project",
     {
-      title: "Check a Unity project's SusaPlay setup",
+      title: "Check a game project's SusaPlay setup",
       description:
         "Reads a Unity project's files and reports SusaPlay integration mistakes, each with a stable ID: the SDK " +
         "and its version, the game key, the Editor Simulator configuration, and the Addressables setup — Remote " +
         "Load Path, remote catalog, built-in data placement, catalog naming, bundle naming and binary catalogs. " +
-        "Works offline; with an API key it also checks that the game key is one of your games.",
+        "Works offline; with an API key it also checks that the game key is one of your games. For an HTML5 " +
+        "game (a folder with package.json or index.html and no Unity folders) it checks that index.html loads " +
+        "the SusaPlay JS SDK and that a Vite config builds with relative paths.",
       inputSchema: z.object({
-        projectPath: z.string().optional().describe("The Unity project folder; defaults to the open workspace"),
+        projectPath: z.string().optional().describe("The Unity or HTML5 project folder; defaults to the open workspace"),
       }),
       outputSchema: z.object({
         projectPath: z.string(),
@@ -248,8 +300,9 @@ export function registerCheckProjectTool(server: McpServer, api: ApiClient, cwd:
     },
     async ({ projectPath }) => {
       try {
-        const root = await resolveProjectRoot(projectPath, cwd());
-        const report = await checkProject(root, api);
+        const jsRoot = await jsProjectRoot(projectPath, cwd());
+        const root = jsRoot ?? (await resolveProjectRoot(projectPath, cwd()));
+        const report = jsRoot ? await checkJsProject(jsRoot) : await checkProject(root, api);
         const passed = !report.findings.some((finding) => finding.severity === "error");
         const lines = [
           `${passed ? "No errors" : "Problems found"} in ${root}${report.game ? ` (${report.game.name}, ${report.game.gameId})` : ""}.`,

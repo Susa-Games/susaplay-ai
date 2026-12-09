@@ -40,6 +40,7 @@ export interface ApiGame {
   releaseState?: string;
   gameKey?: string;
   liveWebglVersionId?: string | null;
+  platforms?: string[];
   latestVersion?: { versionId: string; status?: string; uploadedAt?: string } | null;
   buildSummary?: { pendingReviewCount?: number; processingCount?: number; versionCount?: number };
   addressables?: {
@@ -49,6 +50,12 @@ export interface ApiGame {
     liveFileCount?: number | null;
     livePublishedAt?: string | null;
   };
+}
+
+/** The lane a game was created in, as the server reads it (catalog_api/common.py `game_platform_of`). */
+export type Platform = "webgl" | "html5";
+export function gamePlatform(game: Pick<ApiGame, "platforms"> | null | undefined): Platform {
+  return game?.platforms?.[0] === "html5" ? "html5" : "webgl";
 }
 
 export const str = (value: unknown): string | null => (typeof value === "string" && value ? value : null);

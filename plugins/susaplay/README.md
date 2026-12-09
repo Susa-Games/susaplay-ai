@@ -30,7 +30,7 @@ mkdir -p ~/.cursor/plugins/local
 ln -s "$PWD/susaplay-ai/plugins/susaplay" ~/.cursor/plugins/local/susaplay
 ```
 
-Then run **Developer: Reload Window** and check **Customize**: the four skills and the two MCP
+Then run **Developer: Reload Window** and check **Customize**: the five skills and the two MCP
 servers should appear. On a Teams or Enterprise plan, an admin must turn on **Allow Local Plugin
 Imports** first. `git pull` in `susaplay-ai` updates it.
 
@@ -62,6 +62,7 @@ admin sets it in the Cursor dashboard under **Plugins → Configure**.
 | `susaplay-publish` | Building and publishing WebGL builds, review, preview links, retention |
 | `susaplay-addressables` | Addressables settings, upload, plan, publish, rollback, the compatibility check |
 | `susaplay-analytics` | Logging events and reading player activity |
+| `susaplay-html5` | HTML5 games: the JS SDK, relative build paths, publishing HTML5 builds |
 
 **MCP servers:**
 
